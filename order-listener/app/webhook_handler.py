@@ -1804,6 +1804,11 @@ async def sync_position_pnl(pool) -> None:
             ) sub
             WHERE sp.id = sub.pid
               AND sp.pnl_realized IS NULL
+              -- Only a CLOSED position is booked here. A partial close links its
+              -- order to the still-open position; booking it then, and again when
+              -- close_strategy_position books the final leg and branch (2) books
+              -- the correction, counted every partial twice (sol-ai-6486 +64.15).
+              AND sp.status = 'closed'
             RETURNING sp.id, sp.strategy_id, sp.pnl_realized
             """
         )
