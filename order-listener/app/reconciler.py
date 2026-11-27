@@ -88,6 +88,15 @@ async def reconcile_once(pool) -> None:
     except Exception as e:
         logger.error(f"reconciler: excursion sampling failed (non-fatal): {e}", exc_info=True)
 
+    # Profit lock (migration 076): bank part of a winner at a fixed R multiple, for
+    # strategies that opt in (strategies.profit_lock_r). Its own catch, so a failure
+    # here can never stop the rest of the reconciliation pass.
+    try:
+        from app.profit_lock import run_profit_locks
+        await run_profit_locks(pool)
+    except Exception as e:
+        logger.error(f"reconciler: profit lock failed (non-fatal): {e}", exc_info=True)
+
     # Group open positions by account_id
     by_account: dict[str, list] = {}
     for row in rows:

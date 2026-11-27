@@ -5,7 +5,7 @@
 **Fresh deploys** get the full schema automatically from `db/init.sql`, which is mounted at
 `/docker-entrypoint-initdb.d/init.sql` and applied once by Postgres on first start. No manual
 migration step is needed. `db/init.sql` is a `pg_dump`-derived snapshot and already contains
-every change through migration `075`.
+every change through migration `076`.
 
 `db/init.sql` ships schema only for most tables — it carries seed/reference data for just
 `ai_prompt_templates`, `assets`, `trading_pairs`, and `config` (scrubbed of any secret-bearing

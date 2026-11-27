@@ -1415,7 +1415,11 @@ CREATE TABLE public.strategies (
     local_signal_mode character varying(10) DEFAULT 'off'::character varying NOT NULL,
     stop_reason character varying,
     entry_trigger character varying(16) DEFAULT 'bar_close'::character varying NOT NULL,
+    profit_lock_r numeric,
+    profit_lock_fraction numeric DEFAULT 0.5 NOT NULL,
+    profit_lock_stop_to_entry boolean DEFAULT true NOT NULL,
     CONSTRAINT strategies_entry_trigger_chk CHECK (((entry_trigger)::text = ANY ((ARRAY['bar_close'::character varying, 'intrabar'::character varying])::text[]))),
+    CONSTRAINT strategies_profit_lock_chk CHECK ((((profit_lock_r IS NULL) OR ((profit_lock_r > (0)::numeric) AND (profit_lock_r <= (10)::numeric))) AND (profit_lock_fraction > (0)::numeric) AND (profit_lock_fraction < (1)::numeric))),
     CONSTRAINT strategies_type_check CHECK (((type)::text = ANY (ARRAY[('internal'::character varying)::text, ('tradingview'::character varying)::text])))
 );
 
@@ -1551,7 +1555,9 @@ CREATE TABLE public.strategy_positions (
     mae_r numeric,
     excursion_samples integer DEFAULT 0 NOT NULL,
     excursion_first_at timestamp with time zone,
-    excursion_last_at timestamp with time zone
+    excursion_last_at timestamp with time zone,
+    profit_lock_at timestamp with time zone,
+    profit_lock_note text
 );
 
 
