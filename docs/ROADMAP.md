@@ -223,6 +223,20 @@ Changes required: DB migration, one line in `node_ingest.py`, `ai.ts` GET/PUT, U
   Market" vs "Take Profit Market" — as done manually during the 2026-07-10 investigation; Blofin:
   equivalent lookup via its TP/SL order history endpoint). Feeds directly into the UI diagnostic
   trail item above.
+- **Idea (low priority): reinforcement-learning signal source via TensorTrade** — reviewed
+  2026-11-27: [tensortrade-org/tensortrade](https://github.com/tensortrade-org/tensortrade)
+  (Apache-2.0, ~7.3k stars) is a Python toolkit for training RL trading agents on historical
+  data. It is **simulation/backtest only** (no real-exchange connectors), so it would not
+  replace `strategy-tester` or `order-executor`. The only fit is as an *extra signal source*:
+  train an agent offline on our own OHLCV history, then feed its buy/sell proposals into the
+  pipeline the same way `ai-signal-generator` / `social-listener` signals arrive (through the
+  order-listener guards, keeping exchange isolation). Reasons it is deferred: (1) its own
+  README reports PPO agents turn a small profit at 0% fee but **lose money at 0.1% commission**,
+  roughly real exchange fees; (2) heavy deps (Ray/RLlib, sometimes TensorFlow) and CPU-hungry
+  training, on a homelab already under high load; (3) brings no new data or market edge.
+  If picked up: first experiment in a separate sandbox outside the compose stack, and only
+  integrate if a fee-inclusive backtest beats buy-and-hold and our existing strategies. Its
+  "reward scheme" idea may also be worth borrowing for scoring in `strategy-tester`.
 ### Dynamic strategy allocation (realized-PnL-compounding base)
 
 **Status:** COMPLETE — implemented 2026-06-20 across 5 phases.
