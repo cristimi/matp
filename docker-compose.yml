@@ -336,6 +336,10 @@ services:
       TG_API_HASH: ${TG_API_HASH:-}
       TG_SESSION: ${TG_SESSION:-}
       TG_CHANNEL: ${TG_CHANNEL:-AstronomerZero}
+      # telegram | x. x reads @astronomer_zero from the phone bridge (CT 233, docs/xbridge-api.md)
+      SOCIAL_SOURCE: ${SOCIAL_SOURCE:-telegram}
+      XBRIDGE_URL: ${XBRIDGE_URL:-http://192.168.1.233:8233}
+      XBRIDGE_TOKEN: ${XBRIDGE_TOKEN:-}
       BACKFILL_LIMIT: ${BACKFILL_LIMIT:-50}
       EXTRACTOR_PROVIDER: ${EXTRACTOR_PROVIDER:-anthropic}
       EXTRACTOR_MODEL: ${EXTRACTOR_MODEL:-claude-sonnet-4-6}

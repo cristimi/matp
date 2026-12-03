@@ -8,7 +8,10 @@ from pydantic import BaseModel, Field
 from app.config import settings
 
 log = logging.getLogger(__name__)
-EXTRACTOR_VERSION = "v7"  # v7: direction on CLOSE/ADD/STOP is the side being acted on, not
+EXTRACTOR_VERSION = "v8"  # v8: X posts from the phone bridge — OCR text + several screenshots,
+                          #     and the trader's NEW text kept apart from a quoted post
+                          #     (own_text). Telegram posts only gain the own_text field.
+                          # v7: direction on CLOSE/ADD/STOP is the side being acted on, not
                           # the resulting one — the trader can hold both sides at once, so a
                           # side-less management post is unattributable (see legs.py).
                           # v6: a complete chart outranks the prose; a size and its price
@@ -178,7 +181,40 @@ take_profit_price : the take-profit level the post or chart gives, as a number. 
 confidence      : 0..1, how clearly the post states a concrete position change.
 evidence        : where the position change came from — "text", "image", "both", or "none".
 
+own_text        : the trader's NEW words in this post, copied as written (fix obvious OCR
+                  errors). Never include text from a post he quotes or replies to. null
+                  when there is no separate new text.
+
 Be conservative. When unsure, is_actionable=false."""
+
+# Added to the system prompt only for posts captured from the X app by the phone bridge.
+X_POST_PROMPT = """
+
+THIS POST WAS CAPTURED FROM THE X APP ON A PHONE.
+You get: POST TEXT (OCR of screenshots — it has small errors: "I" read as "|", emoji turned
+into junk characters, stray letters), NOTIFICATION TEXT (the phone's notification — exact
+but cut at about 280 characters), and SCREENSHOTS of the post, top to bottom. Charts are in
+the screenshots. Read the screenshots yourself; trust them over the OCR text when they differ.
+Ignore screen furniture: the phone status bar, "Post your reply", view counts, buttons.
+
+QUOTED AND REPLIED-TO POSTS. The trader is @{author}. His NEW text comes first, right after
+his own name/handle line. A post can also show another post he quotes or replies to — his
+own earlier post or somebody else's — under its own header line (a name, a @handle, a time
+or date). That quoted post is OLD CONTEXT. Use it only to understand what his new text
+refers to (which coin, which trade, which levels). Never take an action, a level or a size
+from the quoted post on its own: only what his new text states, or what it clearly confirms
+("this", "still holding", "TP hit"), counts. If his new text says nothing about a position,
+the post is not actionable even when the quoted post is a full trade call. A chart image
+inside the quoted part belongs to the quoted post too. Put his new text in own_text.
+
+FINAL CHECK, before you answer: read own_text alone and ask "does THIS text state this
+action_type?" An entry, flip, close, add or trim already announced in the quoted post was
+acted on when THAT post came in — repeating it here would do it twice. Example: his new text
+"Overall hard inval for me is here" quoting his own "I double size of longs" is a STOP
+(the invalidation level), NOT an ADD. If his new text only gives levels (stop, target,
+invalidation), action_type is STOP or NONE with those levels filled in. If it states no
+position change at all, action_type is NONE.
+"""
 
 
 class SocialExtraction(BaseModel):
@@ -193,6 +229,7 @@ class SocialExtraction(BaseModel):
     stop_price: Optional[float] = None
     stop_to_breakeven: Optional[bool] = None
     take_profit_price: Optional[float] = None
+    own_text: Optional[str] = None
     confidence: float = Field(ge=0, le=1)
     evidence: Literal["text", "image", "both", "none"] = "none"
     reasoning: Optional[str] = None
@@ -283,10 +320,10 @@ def _get_llm(provider: str, model: str, api_key: str):
 _WHITELIST = {s.strip().upper() for s in settings.asset_whitelist.split(",") if s.strip()}
 
 
-def _image_block(image_bytes: bytes, provider: str) -> dict:
+def _image_block(image_bytes: bytes, provider: str, media_type: str | None = None) -> dict:
     """A base64 image content block in the shape the given provider expects."""
     b64 = base64.standard_b64encode(image_bytes).decode("ascii")
-    media_type = settings.image_media_type
+    media_type = media_type or settings.image_media_type
     if provider.lower() == "anthropic":
         return {
             "type": "image",
@@ -296,12 +333,32 @@ def _image_block(image_bytes: bytes, provider: str) -> dict:
     return {"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{b64}"}}
 
 
-async def extract(raw_text: str, preview_text: str, image_bytes: bytes | None = None) -> dict:
-    combined = (
-        f"NATIVE POST:\n{raw_text or '(none)'}\n\n"
-        f"LINKED POST PREVIEW:\n{preview_text or '(none)'}\n\n"
-        f"IMAGE: {'attached below' if image_bytes else '(none)'}"
-    )
+async def extract(raw_text: str, preview_text: str, image_bytes: bytes | None = None,
+                  *, images: list[tuple[bytes, str]] | None = None,
+                  x_post: bool = False) -> dict:
+    """Judge one post.
+
+    Telegram: `raw_text` is the channel message, `preview_text` the linked X post's
+    preview, `image_bytes` its chart. X (`x_post=True`): `raw_text` is the OCR text,
+    `preview_text` the notification text, `images` the screenshots as
+    (bytes, media_type), top first.
+    """
+    if images is None:
+        images = [(image_bytes, settings.image_media_type)] if image_bytes else []
+    if x_post:
+        system = SYSTEM_PROMPT + X_POST_PROMPT.replace("{author}", settings.xbridge_author)
+        combined = (
+            f"POST TEXT (OCR):\n{raw_text or '(none)'}\n\n"
+            f"NOTIFICATION TEXT:\n{preview_text or '(none)'}\n\n"
+            f"SCREENSHOTS: {f'{len(images)} attached below, top to bottom' if images else '(none — capture failed)'}"
+        )
+    else:
+        system = SYSTEM_PROMPT
+        combined = (
+            f"NATIVE POST:\n{raw_text or '(none)'}\n\n"
+            f"LINKED POST PREVIEW:\n{preview_text or '(none)'}\n\n"
+            f"IMAGE: {'attached below' if images else '(none)'}"
+        )
     llm_usage = None
     call_failed = False   # True only for transient API failures, never parse failures
     result: Optional[SocialExtraction] = None
@@ -311,11 +368,11 @@ async def extract(raw_text: str, preview_text: str, image_bytes: bytes | None = 
 
     for i, (provider, model, api_key) in enumerate(attempts):
         content: list[dict] = [{"type": "text", "text": combined}]
-        if image_bytes:
-            content.append(_image_block(image_bytes, provider))
+        for data, media_type in images:
+            content.append(_image_block(data, provider, media_type))
         try:
             resp: dict = await _get_llm(provider, model, api_key).ainvoke(
-                [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=content)]
+                [SystemMessage(content=system), HumanMessage(content=content)]
             )
         except Exception as e:  # noqa: BLE001
             # The call never produced a verdict (no credit, rate limit, 5xx, network).
@@ -384,6 +441,7 @@ async def extract(raw_text: str, preview_text: str, image_bytes: bytes | None = 
         "stop_price": result.stop_price if keeps_position else None,
         "stop_to_breakeven": bool(result.stop_to_breakeven) if keeps_position else None,
         "take_profit_price": result.take_profit_price if keeps_position else None,
+        "own_text": result.own_text,
         "confidence": result.confidence,
         "in_whitelist": (asset in _WHITELIST) if asset else False,
         "model": f"{used_provider}:{used_model}",

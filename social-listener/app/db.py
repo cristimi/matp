@@ -503,3 +503,20 @@ async def insert_signal(rec: dict) -> bool:
             rec.get("take_profit_price"), rec.get("add_multiple"),
         )
         return result.endswith("1")
+
+
+async def recent_signal_texts(window_minutes: int, exclude_key: int) -> list[dict]:
+    """Posts judged in the last window, with the text to compare a repost against:
+    the trader's own words when the extractor separated them, else the full text."""
+    async with pool().acquire() as c:
+        rows = await c.fetch(
+            """SELECT channel_msg_id, posted_at,
+                      COALESCE(NULLIF(raw_llm_json->>'own_text', ''), raw_text, '') AS text
+               FROM public.social_signal_log
+               WHERE source=$1 AND channel_msg_id <> $2
+                 AND posted_at > now() - make_interval(mins => $3)
+               ORDER BY posted_at""",
+            settings.source_tag, exclude_key, window_minutes,
+        )
+    return [dict(r) for r in rows]
+

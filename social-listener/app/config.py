@@ -1,4 +1,4 @@
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -77,7 +77,32 @@ class Settings(BaseSettings):
     # its priority-1 key worked. Empty means "fall back to the env var above".
     provider_keys: dict[str, list[str]] = Field(default_factory=dict)
 
-    source_tag: str = "telegram:AstronomerZero"
+    # Where the trader's posts come from: "telegram" (the AstronomerZero channel,
+    # read with Telethon) or "x" (the phone bridge in CT 233, which captures each
+    # X post as notification text + screenshots + OCR; see docs/xbridge-api.md).
+    social_source: str = "telegram"
+
+    # Every row this listener writes is tagged with the source, and the recorded
+    # stance (social_position_state) is kept per tag. Left empty, it follows
+    # social_source, so a switch starts the new source from its own history.
+    source_tag: str = ""
+
+    # ---- X via the phone bridge (social_source = "x") ----
+    xbridge_url: str = "http://192.168.1.233:8233"
+    xbridge_token: str = ""
+    xbridge_author: str = "astronomer_zero"
+    xbridge_poll_seconds: float = 10.0
+    xbridge_timeout_seconds: float = 20.0
+    # A folder is judged once the bridge writes done.json (capture finished or
+    # failed). The dry run assumes this delay after the post instead.
+    xbridge_dryrun_delay_seconds: float = 90.0
+    # Screenshots sent to the model per post, top first. The chart is near the top;
+    # the tail is replies and noise.
+    xbridge_max_images: int = 6
+    # The author deletes a post and reposts a corrected copy minutes later. A post
+    # this similar to one judged inside the window is not acted on a second time.
+    xbridge_repost_window_minutes: int = 30
+    xbridge_repost_similarity: float = 0.85
     asset_whitelist: str = "BTC,ETH"
 
     # Phase 2a — Redis / mark price
@@ -154,6 +179,15 @@ class Settings(BaseSettings):
     # posted_at so the staleness gate can still run, instead of entering blind.
     implied_ref_lookback_ms: int = 600_000  # how far back to scan the stream
     implied_ref_max_gap_ms: int = 300_000   # reject a bar this much older than the post
+
+    @model_validator(mode="after")
+    def _default_source_tag(self):
+        if self.social_source not in ("telegram", "x"):
+            raise ValueError(f"social_source must be telegram or x, not {self.social_source!r}")
+        if not self.source_tag:
+            self.source_tag = (f"x:{self.xbridge_author}" if self.social_source == "x"
+                               else f"telegram:{self.tg_channel}")
+        return self
 
 
 settings = Settings()

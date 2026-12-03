@@ -1,15 +1,16 @@
 import asyncio
 import logging
+import time
 from datetime import datetime, timezone
 
-from telethon import events
-
-from app import db, emitter, marketdata, post_lock, statemachine
+from app import db, emitter, marketdata, post_lock, statemachine, xbridge
 from app.config import settings
 from app.extractor import extract
 from app.legs import Legs
 from app.statemachine import evaluate, resolve_leg
-from app.telegram import build_client, merge_records, to_record
+
+# Telethon is imported only when the Telegram source is selected (see main()), so
+# the X source runs without Telegram credentials or a live Telegram session.
 
 logging.basicConfig(
     level=logging.INFO,
@@ -350,21 +351,67 @@ async def handle(msgs, phase: str, source: str = "live"):
     if not msgs:
         return
     key_id = max(m.id for m in msgs)
+
+    async def build():
+        from app.telegram import merge_records, to_record
+        base = merge_records([await to_record(m) for m in msgs])
+        if len(msgs) > 1:
+            log.info("merged %d messages into one post: %s",
+                     len(msgs), base["merged_msg_ids"])
+        return base
+
     async with post_lock.post_slot(key_id, source) as owned:
         if owned:
-            await _handle_locked(msgs, phase, key_id)
+            await _handle_locked(build, phase, key_id)
 
 
-async def _handle_locked(msgs, phase: str, key_id: int):
+async def handle_x(bridge: "xbridge.XBridge", post: dict, phase: str,
+                   source: str = "x-poll") -> None:
+    """Judge one X post folder from the phone bridge, under the same per-post lock."""
+    meta = xbridge.parse_folder(xbridge.post_name(post))
+    if meta is None:
+        return
+    key_id = meta["key_id"]
+
+    async def build():
+        return await bridge.to_record(post)
+
+    async with post_lock.post_slot(key_id, source) as owned:
+        if owned:
+            await _handle_locked(build, phase, key_id, x_post=True)
+
+
+async def mark_x_repost(rec: dict) -> dict:
+    """Turn a near-copy of a post judged minutes ago into a non-actionable one.
+
+    The trader deletes a post and reposts a corrected copy. Acting on both would
+    double the trade, so the copy only keeps its levels (stop/target), which are
+    tighten-only and safe to apply twice.
     """
-    Judge one post. `msgs` is the burst of Telegram messages that make it up —
-    usually one, but the author often splits a single thought across two or three
-    seconds apart (a comment, then the X link whose preview repeats it in full).
-    They are merged before extraction so one post costs one LLM call and produces
-    one verdict, instead of one per message.
+    text = rec.get("own_text") or rec["raw_text"]
+    recent = await db.recent_signal_texts(settings.xbridge_repost_window_minutes,
+                                          exclude_key=rec["channel_msg_id"])
+    hit = xbridge.find_repost(text, rec["posted_at"], recent,
+                              settings.xbridge_repost_window_minutes,
+                              settings.xbridge_repost_similarity)
+    if hit is None or not rec["is_actionable"]:
+        return rec
+    log.warning("x %s repeats %s (similarity %.2f) — not acted on twice",
+                rec["channel_msg_id"], hit["channel_msg_id"], hit["score"])
+    raw = {**rec["raw_llm_json"], "repost_of": hit["channel_msg_id"],
+           "repost_similarity": hit["score"]}
+    return {**rec, "is_actionable": False, "raw_llm_json": raw}
 
-    The merged record is keyed on the highest message id, so `already_seen` and
-    `max_channel_msg_id` both refer to the burst as a whole.
+
+async def _handle_locked(build_base, phase: str, key_id: int, x_post: bool = False):
+    """
+    Judge one post. `build_base` returns the post's record: for Telegram the burst
+    of messages that make it up, merged (the author often splits one thought across
+    two or three messages seconds apart), for X one captured post folder. A post
+    costs one LLM call and produces one verdict.
+
+    The record is keyed on `key_id`, so `already_seen` and `max_channel_msg_id`
+    both refer to the post as a whole.
     """
     # Skip messages already fully evaluated by the brain (idempotent restarts).
     if await db.already_shadow_evaluated(key_id):
@@ -377,11 +424,9 @@ async def _handle_locked(msgs, phase: str, key_id: int):
         if rec is None:
             return
     else:
-        base = merge_records([await to_record(m) for m in msgs])
-        if len(msgs) > 1:
-            log.info("merged %d messages into one post: %s",
-                     len(msgs), base["merged_msg_ids"])
-        ext = await extract(base["raw_text"], base["preview_text"], base["image_bytes"])
+        base = await build_base()
+        ext = await extract(base["raw_text"], base["preview_text"], base["image_bytes"],
+                            images=base.get("images"), x_post=x_post)
         if ext["failed"]:
             # The LLM call never returned a verdict. Don't record anything: an
             # inserted placeholder would make already_seen() true forever and the
@@ -391,6 +436,8 @@ async def _handle_locked(msgs, phase: str, key_id: int):
             log.error("msg %s: extraction unavailable, leaving unrecorded for retry", key_id)
             return
         rec = {**base, **ext}
+        if x_post:
+            rec = await mark_x_repost(rec)
         if await db.insert_signal(rec):
             flag = "ACTIONABLE" if rec["is_actionable"] else "·"
             log.info(
@@ -763,6 +810,66 @@ async def main():
         await _sweep_closed_legs()
     except Exception:  # noqa: BLE001
         log.exception("startup closed leg sweep error")
+
+    if settings.social_source == "x":
+        await _run_x()
+    else:
+        await _run_telegram()
+
+
+async def _x_loop(bridge: "xbridge.XBridge") -> None:
+    """Poll the phone bridge and judge each new post folder once.
+
+    A folder is judged once the bridge has written its done.json. On the first pass
+    after start-up, a post older than max_signal_age_seconds is
+    replayed as "backfill" (it moves the recorded stance, never sends an order), the
+    same as the Telegram start-up backfill. After that every post goes through the
+    "live" path, whose age gate refuses anything stale.
+    """
+    done: set[str] = set()
+    first_pass = True
+    while True:
+        try:
+            posts = await bridge.list_posts()
+            now = datetime.now(timezone.utc)
+            for post in posts:
+                name = xbridge.post_name(post)
+                meta = xbridge.parse_folder(name)
+                if meta is None or name in done:
+                    continue
+                if not xbridge.finished(post):
+                    continue   # capture still running; look again next poll
+                if not xbridge.ready(post):
+                    done.add(name)   # superseded: its "-rerun" folder is judged instead
+                    continue
+                if await db.already_shadow_evaluated(meta["key_id"]):
+                    done.add(name)
+                    continue
+                phase = "live"
+                if first_pass and (now - meta["folder_time"]).total_seconds() > settings.max_signal_age_seconds:
+                    phase = "backfill"
+                await handle_x(bridge, post, phase)
+                if await db.already_shadow_evaluated(meta["key_id"]):
+                    done.add(name)
+            first_pass = False
+        except Exception:  # noqa: BLE001
+            log.exception("xbridge poll error")
+        await asyncio.sleep(settings.xbridge_poll_seconds)
+
+
+async def _run_x() -> None:
+    if not settings.xbridge_token:
+        raise SystemExit("social_source=x but XBRIDGE_TOKEN is not set")
+    bridge = xbridge.XBridge()
+    log.info("X source: @%s via %s (tag %s)", settings.xbridge_author,
+             settings.xbridge_url, settings.source_tag)
+    asyncio.create_task(_pending_trim_loop())
+    await _x_loop(bridge)
+
+
+async def _run_telegram() -> None:
+    from telethon import events
+    from app.telegram import build_client
 
     client = build_client()
     await client.start()  # StringSession is pre-authorized -> non-interactive

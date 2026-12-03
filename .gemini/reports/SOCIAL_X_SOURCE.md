@@ -1,0 +1,47 @@
+# social-listener: X (@astronomer_zero) via the phone bridge — built, dry-run only
+
+## What changed (nothing deployed; production still reads Telegram)
+- `SOCIAL_SOURCE` = `telegram` (default) | `x`. Telegram code kept; Telethon imported only in telegram mode.
+- `app/xbridge.py`: read-only client for CT 233 (`docs/xbridge-api.md`). Judges a folder once `done.json`
+  exists; skips `superseded` (its `-rerun` replaces it); `not_found` = notification text only.
+  Cleans OCR (status bar per screenshot, "Post your reply", junk). posted_at from notification `when`.
+- Repost guard: a post >=85% like one judged in the last 30 min is non-actionable (levels still apply).
+  Compares the start of both texts, so a truncated failed capture matches its full re-capture.
+  (The folder's trailing number repeats between posts, so it is not used as an id.)
+- Extractor v8: X prompt (OCR + up to 6 screenshots), quoted post = context only, `own_text` returned,
+  final check that the action is stated in his NEW text.
+- X rows use tag `x:astronomer_zero` (own stance history; starts flat).
+- `app/x_dryrun.py`: replays posts, price at post time + 90 s, no DB writes, no orders.
+- Added `tzdata`; compose passes `SOCIAL_SOURCE`, `XBRIDGE_URL`, `XBRIDGE_TOKEN` (default telegram).
+
+## Proof
+Tests: `70 passed in 0.31s` (7 new in tests/test_xbridge.py).
+
+Bridge: health with token OK; without token `401`.
+
+Dry run 1 found the 10:54 post ("Overall hard inval for me is here", quoting "I double size of longs")
+read as **ADD LONG** — action taken from the quoted post. After the prompt's final-check rule, dry run 2
+reads it as **STOP LONG SL 52321**. Dry run 2 (start flat, net account):
+
+| Post (CET) | Capture | His new text (start) | AI reads | MATP would | Why |
+|---|---|---|---|---|---|
+| 05:13 `0` | not_found | $btc\n\nMain reason I said i want lower yesterday is FOMC coming up on | NONE | nothing | skipped/not_actionable  |
+| 05:15 `3` | captured | $btc shorts IV  61k+ -> sub 59k now. Up 3.57 RR now. (Still likely hea | TRIM SHORT @59000 | nothing | skipped/trim_side_mismatch  |
+| 05:27 `2-rerun` | captured | $btc  Main reason I said I want lower yesterday is FOMC coming up on t | NONE | nothing | skipped/not_actionable  |
+| 05:28 `4-rerun` | not_found | Those who search my clues and hints on my timeline and put them togeth | NONE | nothing | skipped/not_actionable  |
+| 05:29 `5-rerun` | captured | Those who search the hints and clues on my timeline and put them toget | NONE | nothing | skipped/not_actionable  |
+| 06:22 `3-rerun` | captured | $btc  Yep slowly heading even lower as announced 5 hrs ago. Thank you  | NONE SHORT @61302.2 | nothing | skipped/not_actionable  |
+| 06:25 `3` | captured | Are you entertained? | NONE | nothing | skipped/not_actionable  |
+| 06:31 `3-rerun` | captured | $btc  And by the way, the dump into the FOMC low is usually very harsh | NONE SHORT | nothing | skipped/not_actionable  |
+| 06:55 `3-rerun` | captured | $btc\n\nThe post that will prepare your mind:\n\nPart 4 from last week | NONE | nothing | skipped/not_actionable  |
+| 07:17 `3` | captured | 😉 | NONE | nothing | skipped/not_actionable  |
+| 07:28 `3-rerun` | captured | $btc  And, we have touchdown! 61k+ -> 56.7k.  That's it.  I fully clos | FLIP LONG @56700 | nothing | skipped/stale_price  |
+| 08:08 `3-rerun` | captured | $btc  So I just flipped shorts into longs at 56.7k.  Whilst we were in | FLIP LONG @56700 | open_long | acted/ok  |
+| 08:27 `3-rerun` | captured | $btc FOMC reversal longs  So since I anticipate a lot of questions aro | OPEN LONG @56700 | nothing | skipped/no_state_change  |
+| 08:31 `3` | captured | $btc FOMC reversal longs\n\nSo since I anticipate a lot of questions a | OPEN LONG @56700 | nothing | skipped/not_actionable repost of 20261203-082725-3-rerun (0.99) |
+| 09:03 `3` | captured | Discomfort is your friend. Comfort is your enemy. | NONE | nothing | skipped/not_actionable  |
+| 10:44 `0` | captured | $btc  Lows are taken. I double size of longs.  And I'm full size long  | ADD LONG @56700 | add_long | acted/add_at_market  |
+| 10:54 `2` | captured | $btc longs\n\nOverall hard inval for me is here just in case price doe | STOP LONG SL 52321 | nothing | skipped/stop_only  |
+
+Note: the 52,321 stop would be refused live by the existing tighten-only rule (below the 56.7k entry
+= `stop_would_widen_risk`); order-listener's guaranteed SL stays.
