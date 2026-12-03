@@ -329,3 +329,9 @@ def test_invalid_override_falls_back_to_auto(monkeypatch):
     chain = _run(build_fallback_chain('google', 'gemini-2.5-flash',
                                       {'llm_fallback_chain': 'not-json{{'}))
     assert chain == [('google', 'gemini-2.5-pro')]
+
+
+def test_hold_without_numeric_fields_parses():
+    # Models often answer "hold" without size/SL/TP; that must not fail validation.
+    out = llm_chain.LLMSignalOutput(action='hold', confidence=0.4, reasoning='no clear signal')
+    assert out.size_pct == 0 and out.stop_loss_pct == 0 and out.take_profit_pct == 0
