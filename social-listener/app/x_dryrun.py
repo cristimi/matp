@@ -64,7 +64,7 @@ async def _price_at(asset: str | None, when: datetime) -> float | None:
         return None
 
 
-async def run(bridge, start: str, out_path: str | None) -> list[dict]:
+async def run(bridge, start: str, out_path: str | None, since: str | None = None) -> list[dict]:
     from app.config_secrets import apply_llm_key_overrides
     from app.main import _resolve_multi_position
 
@@ -76,7 +76,7 @@ async def run(bridge, start: str, out_path: str | None) -> list[dict]:
     seen: list[dict] = []   # judged posts, for the repost check
     rows: list[dict] = []
 
-    for post in await bridge.list_posts():
+    for post in await bridge.list_posts(since):
         meta = xbridge.parse_folder(xbridge.post_name(post))
         if meta is None or not xbridge.ready(post):
             continue   # still running, or superseded by its "-rerun" folder
@@ -100,8 +100,17 @@ async def run(bridge, start: str, out_path: str | None) -> list[dict]:
         if hit is not None and rec["is_actionable"]:
             rec["is_actionable"] = False
             note = f"repost of {hit['folder']} ({hit['score']:.2f})"
+        if rec["is_actionable"]:
+            same = xbridge.find_same_call(rec, seen, settings.xbridge_same_call_hours,
+                                          settings.xbridge_same_call_price_tolerance)
+            if same is not None:
+                rec["is_actionable"] = False
+                note = f"same call as {same['folder']}"
         seen.append({"channel_msg_id": rec["channel_msg_id"], "posted_at": rec["posted_at"],
-                     "text": rec.get("own_text") or rec["raw_text"], "folder": rec["folder"]})
+                     "text": rec.get("own_text") or rec["raw_text"], "folder": rec["folder"],
+                     "is_actionable": rec["is_actionable"], "action_type": rec["action_type"],
+                     "direction": rec["direction"], "reference_price": rec["reference_price"],
+                     "acted": False})
 
         asset = (rec["asset"] or "").upper() or None
         cur = legs.get(asset) or Legs.from_stance(start)
@@ -114,6 +123,7 @@ async def run(bridge, start: str, out_path: str | None) -> list[dict]:
             d = {"decision": "skipped", "reason": "not_actionable", "intended_signal": "none",
                  "from_state": cur.label(), "to_state": cur.label(), "advance": False,
                  "to_legs": cur, "size_fraction": None, "trigger_price": None}
+        seen[-1]["acted"] = d["decision"] == "acted"
         if d["advance"] and asset:
             legs[asset] = d["to_legs"]
 
@@ -150,10 +160,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dir", help="local copy of /opt/xbridge/posts (default: the bridge API)")
     ap.add_argument("--out", help="write the full result as JSON here")
+    ap.add_argument("--since", help="only folders whose name sorts after this")
     ap.add_argument("--start", default="FLAT", help="stance before the first post: FLAT, LONG or SHORT")
     a = ap.parse_args()
     bridge = LocalBridge(a.dir) if a.dir else xbridge.XBridge()
-    asyncio.run(run(bridge, a.start, a.out))
+    asyncio.run(run(bridge, a.start, a.out, a.since))
 
 
 if __name__ == "__main__":

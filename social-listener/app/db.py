@@ -510,9 +510,13 @@ async def recent_signal_texts(window_minutes: int, exclude_key: int) -> list[dic
     the trader's own words when the extractor separated them, else the full text."""
     async with pool().acquire() as c:
         rows = await c.fetch(
-            """SELECT channel_msg_id, posted_at,
+            """SELECT channel_msg_id, posted_at, is_actionable, action_type, direction,
+                      reference_price,
+                      EXISTS (SELECT 1 FROM public.social_shadow_orders o
+                              WHERE o.source = l.source AND o.channel_msg_id = l.channel_msg_id
+                                AND o.decision = 'acted') AS acted,
                       COALESCE(NULLIF(raw_llm_json->>'own_text', ''), raw_text, '') AS text
-               FROM public.social_signal_log
+               FROM public.social_signal_log l
                WHERE source=$1 AND channel_msg_id <> $2
                  AND posted_at > now() - make_interval(mins => $3)
                ORDER BY posted_at""",

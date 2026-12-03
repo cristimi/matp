@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 from app.config import settings
 
 log = logging.getLogger(__name__)
-EXTRACTOR_VERSION = "v8"  # v8: X posts from the phone bridge — OCR text + several screenshots,
+EXTRACTOR_VERSION = "v9"  # v9: explaining a held trade is NONE; re-entry after a stop is OPEN, not ADD.
+                          # v8: X posts from the phone bridge — OCR text + several screenshots,
                           #     and the trader's NEW text kept apart from a quoted post
                           #     (own_text). Telegram posts only gain the own_text field.
                           # v7: direction on CLOSE/ADD/STOP is the side being acted on, not
@@ -214,6 +215,20 @@ acted on when THAT post came in — repeating it here would do it twice. Example
 (the invalidation level), NOT an ADD. If his new text only gives levels (stop, target,
 invalidation), action_type is STOP or NONE with those levels filled in. If it states no
 position change at all, action_type is NONE.
+
+EXPLAINING A TRADE IS NOT A TRADE. A post that explains, defends or comments on a position
+he already took ("Why long 52.3k and why not give up?", "still holding", "here is my
+reasoning", "the chart says it all") states no new action: action_type NONE, with any
+levels it shows filled in. This rule WINS over any entry label on a chart ("Second try",
+"Long entry", "Longs here"): a chart that shows an entry he already announced is a recap, and
+the trade was taken when that earlier post came in. Do not reason your way around this.
+
+RE-ENTRY AFTER A STOP IS AN OPEN, NOT AN ADD. ADD means he makes a position he STILL HOLDS
+bigger ("I double size", "adding here"). When his earlier position was stopped out or closed
+("first attempt (stopped)", "got stopped", "second attempt", "re-entered", "longed again"),
+the new entry is a fresh position: action_type OPEN with its direction and price, and
+size_fraction / add_multiple left null. Check the chart labels for "stopped" before
+choosing ADD.
 """
 
 

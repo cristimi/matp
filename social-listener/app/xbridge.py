@@ -121,6 +121,39 @@ def find_repost(text: str, posted_at: datetime, recent: list[dict],
     return {**best, "score": round(best_score, 3)}
 
 
+_ENTRY_ACTIONS = ("OPEN", "FLIP", "ADD")
+
+
+def find_same_call(rec: dict, recent: list[dict], window_hours: float,
+                   price_tolerance: float) -> dict | None:
+    """An earlier entry that was taken and that this post merely repeats, if any.
+
+    The model sometimes re-reads an entry he already announced (shown again on a
+    chart, or in a quoted post) as a new one. Independent of wording: the same
+    entry action, the same direction, at the same price, within the window.
+    """
+    # Only a new entry is checked. An ADD names the ORIGINAL entry price as often as
+    # its own, so a real scale-in would look like a repeat.
+    if rec.get("action_type") not in ("OPEN", "FLIP") or not rec.get("direction"):
+        return None
+    ref = rec.get("reference_price")
+    if not ref:
+        return None
+    for r in sorted(recent, key=lambda x: x["posted_at"], reverse=True):
+        # Only an entry that was actually TAKEN blocks: one skipped by a gate (stale
+        # price, too old) left nothing to repeat.
+        if not r.get("acted") or r.get("action_type") not in _ENTRY_ACTIONS:
+            continue
+        age = (rec["posted_at"] - r["posted_at"]).total_seconds()
+        if age < 0 or age > window_hours * 3600:
+            continue
+        if r.get("direction") != rec["direction"] or not r.get("reference_price"):
+            continue
+        if abs(float(r["reference_price"]) - float(ref)) <= float(ref) * price_tolerance:
+            return r
+    return None
+
+
 class XBridge:
     """Thin client for the bridge's read-only API."""
 

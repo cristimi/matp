@@ -388,19 +388,30 @@ async def mark_x_repost(rec: dict) -> dict:
     double the trade, so the copy only keeps its levels (stop/target), which are
     tighten-only and safe to apply twice.
     """
+    if not rec["is_actionable"]:
+        return rec
     text = rec.get("own_text") or rec["raw_text"]
-    recent = await db.recent_signal_texts(settings.xbridge_repost_window_minutes,
-                                          exclude_key=rec["channel_msg_id"])
+    window = max(settings.xbridge_repost_window_minutes,
+                 int(settings.xbridge_same_call_hours * 60))
+    recent = await db.recent_signal_texts(window, exclude_key=rec["channel_msg_id"])
     hit = xbridge.find_repost(text, rec["posted_at"], recent,
                               settings.xbridge_repost_window_minutes,
                               settings.xbridge_repost_similarity)
-    if hit is None or not rec["is_actionable"]:
-        return rec
-    log.warning("x %s repeats %s (similarity %.2f) — not acted on twice",
-                rec["channel_msg_id"], hit["channel_msg_id"], hit["score"])
-    raw = {**rec["raw_llm_json"], "repost_of": hit["channel_msg_id"],
-           "repost_similarity": hit["score"]}
-    return {**rec, "is_actionable": False, "raw_llm_json": raw}
+    if hit is not None:
+        log.warning("x %s repeats %s (similarity %.2f) — not acted on twice",
+                    rec["channel_msg_id"], hit["channel_msg_id"], hit["score"])
+        raw = {**rec["raw_llm_json"], "repost_of": hit["channel_msg_id"],
+               "repost_similarity": hit["score"]}
+        return {**rec, "is_actionable": False, "raw_llm_json": raw}
+    same = xbridge.find_same_call(rec, recent, settings.xbridge_same_call_hours,
+                                  settings.xbridge_same_call_price_tolerance)
+    if same is not None:
+        log.warning("x %s re-announces %s %s at %s from %s — not traded again",
+                    rec["channel_msg_id"], rec["action_type"], rec["direction"],
+                    rec["reference_price"], same["channel_msg_id"])
+        raw = {**rec["raw_llm_json"], "same_call_as": same["channel_msg_id"]}
+        return {**rec, "is_actionable": False, "raw_llm_json": raw}
+    return rec
 
 
 async def _handle_locked(build_base, phase: str, key_id: int, x_post: bool = False):
@@ -842,14 +853,18 @@ async def _x_loop(bridge: "xbridge.XBridge") -> None:
                 if not xbridge.ready(post):
                     done.add(name)   # superseded: its "-rerun" folder is judged instead
                     continue
-                if await db.already_shadow_evaluated(meta["key_id"]):
+                if (await db.already_shadow_evaluated(meta["key_id"])
+                        or await db.already_seen(meta["key_id"])):
                     done.add(name)
                     continue
                 phase = "live"
                 if first_pass and (now - meta["folder_time"]).total_seconds() > settings.max_signal_age_seconds:
                     phase = "backfill"
                 await handle_x(bridge, post, phase)
-                if await db.already_shadow_evaluated(meta["key_id"]):
+                # Judged, or extracted and found to change nothing (no audit row is
+                # written for those). Only a failed extraction stays open for a retry.
+                if (await db.already_shadow_evaluated(meta["key_id"])
+                        or await db.already_seen(meta["key_id"])):
                     done.add(name)
             first_pass = False
         except Exception:  # noqa: BLE001

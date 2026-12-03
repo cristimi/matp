@@ -81,3 +81,22 @@ def test_source_tag_follows_source():
     assert Settings(social_source="x").source_tag == "x:astronomer_zero"
     assert Settings(social_source="telegram").source_tag == "telegram:AstronomerZero"
     assert Settings(social_source="x", source_tag="custom").source_tag == "custom"
+
+
+def test_same_call_blocks_reannounced_entry():
+    t0 = datetime(2026, 12, 3, 10, 4, tzinfo=timezone.utc)
+    first = {"channel_msg_id": 1, "posted_at": t0, "is_actionable": True, "acted": True,
+             "action_type": "OPEN", "direction": "LONG", "reference_price": 52300}
+    again = {"posted_at": t0 + timedelta(minutes=44), "action_type": "OPEN",
+             "direction": "LONG", "reference_price": 52300}
+    assert xbridge.find_same_call(again, [first], 6, 0.003)["channel_msg_id"] == 1
+    # different price, other side, too late, or a non-entry: not the same call
+    assert xbridge.find_same_call({**again, "reference_price": 54000}, [first], 6, 0.003) is None
+    assert xbridge.find_same_call({**again, "direction": "SHORT"}, [first], 6, 0.003) is None
+    assert xbridge.find_same_call({**again, "posted_at": t0 + timedelta(hours=7)}, [first], 6, 0.003) is None
+    assert xbridge.find_same_call({**again, "action_type": "TRIM"}, [first], 6, 0.003) is None
+    assert xbridge.find_same_call({**again, "action_type": "FLIP"}, [first], 6, 0.003)["channel_msg_id"] == 1
+    # an earlier entry that was skipped (stale price, too old) does not block
+    assert xbridge.find_same_call(again, [{**first, "acted": False}], 6, 0.003) is None
+    # a scale-in is never treated as a repeat
+    assert xbridge.find_same_call({**again, "action_type": "ADD"}, [first], 6, 0.003) is None

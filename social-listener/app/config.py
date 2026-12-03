@@ -103,6 +103,10 @@ class Settings(BaseSettings):
     # this similar to one judged inside the window is not acted on a second time.
     xbridge_repost_window_minutes: int = 30
     xbridge_repost_similarity: float = 0.85
+    # Same entry (OPEN/FLIP/ADD), same direction, price within the tolerance, inside
+    # this window = a re-announcement, never a second trade.
+    xbridge_same_call_hours: float = 6.0
+    xbridge_same_call_price_tolerance: float = 0.003
     asset_whitelist: str = "BTC,ETH"
 
     # Phase 2a — Redis / mark price

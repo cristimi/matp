@@ -65,3 +65,30 @@ orders_sent (x:astronomer_zero, mode=live) = 0
 ```
 Old posts were replayed as backfill (no orders); the recorded LONG was then cleared by the closed-leg
 sweep because the new strategy holds no position. The next fresh post trades on the demo account.
+
+## Manual 1/3 long + extractor v9 (2026-12-03, Cristi's request)
+- Manual entry matching the trader's "second try (1/3 size)" at 52.3k: `emitter.emit("add_long", open_size=1/3 standard)`
+  through order-listener; X leg recorded LONG.
+```
+strategy social-btc-x-506b mark 52988.9 size 0.00188719 notional 100.0
+ok True add_long->81efd31f-5c4b-43e7-9ca0-954318acab29
+Guaranteed SL: strategy=social-btc-x-506b side=long entry=52984.7 sl=50573.9 source=liquidation_safe
+position: long 0.001900 @ 52962.1 open
+```
+- Extractor v9: explaining a held trade is NONE (wins over chart entry labels); re-entry after a stop is OPEN, not ADD.
+- Same-call guard: a new OPEN/FLIP, same direction, price within 0.3%, within 6 h of an entry that was actually
+  taken (`decision='acted'`) is not traded again. ADDs are never treated as repeats.
+- X loop: a post that was extracted but changed nothing is no longer re-checked every 10 s.
+
+Proof: `71 passed`. Dry run (all posts) — before: 11:04 read as ADD, 11:48 as OPEN LONG (re-announced entry);
+after:
+```
+20261203-080808-3-rerun  FLIP  BTC  LONG  -> open_long    [acted/ok]
+20261203-104440-0        ADD   BTC  LONG  -> add_long     [acted/add_at_market]
+20261203-105439-2        STOP  BTC  LONG  -> none         [skipped/stop_only]
+20261203-110419-3        OPEN  BTC  LONG  -> none         [skipped/no_state_change]   (dry run cannot see the stop-out)
+20261203-114844-4        NONE  BTC  LONG  -> none         [skipped/not_actionable]
+20261203-115107-5        NONE  BTC  LONG  -> none         [skipped/not_actionable]
+```
+Redeployed: `LIVE execution armed: strategy=social-btc-x-506b`, `X source: @astronomer_zero`, extractor file in
+container contains the v9 rule (grep count 1); X leg BTC LONG open, position long 0.0019 @ 52962.1.
