@@ -45,3 +45,23 @@ reads it as **STOP LONG SL 52321**. Dry run 2 (start flat, net account):
 
 Note: the 52,321 stop would be refused live by the existing tighten-only rule (below the 56.7k entry
 = `stop_would_widen_risk`); order-listener's guaranteed SL stays.
+
+## Live switch (2026-12-03, Cristi's request)
+- New strategy `social-btc-x-506b` "Social BTC (AstronomerZero on X)", Blofin **demo** account
+  (the only Blofin account), settings copied from `social-btc-astro`: BTC-USDT, 20x isolated,
+  margin/trade 15, max drawdown 50%, intrabar. Allocation 100, taken from stopped `hype-test-7db4`
+  (171.40 -> 71.40), one transaction, logged as actor `claude:x-source-setup`.
+- `.env` (backup `.env.bak-20261203`, now git-ignored): `SOCIAL_SOURCE=x`, `XBRIDGE_TOKEN`,
+  `SOCIAL_EXECUTION_STRATEGY_ID=social-btc-x-506b`. `./scripts/redeploy.sh social-listener`.
+
+Proof:
+```
+LIVE execution armed: strategy=social-btc-x-506b (Social BTC (AstronomerZero on X)) account=blofin-blofin-demo-v5vr allocation=100 margin/trade=15 leverage=20x isolated position_mode=net
+X source: @astronomer_zero via http://192.168.1.233:8233 (tag x:astronomer_zero)
+BRAIN msg 202612030728521 FLAT->LONG open_long leg=LONG [acted/backfill_replay] mode=shadow
+BRAIN msg 202612031044400 LONG->LONG add_long leg=LONG [skipped/backfill_no_add] mode=shadow
+BRAIN msg 202612031054390 LONG->LONG none leg=None [skipped/stop_only] mode=shadow
+orders_sent (x:astronomer_zero, mode=live) = 0
+```
+Old posts were replayed as backfill (no orders); the recorded LONG was then cleared by the closed-leg
+sweep because the new strategy holds no position. The next fresh post trades on the demo account.
